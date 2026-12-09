@@ -7,7 +7,9 @@ from functools import cmp_to_key
 import numpy as np
 import pyBigWig
 
-from geniml.utils import natural_chr_sort
+from geniml.utils import natural_chr_sort, read_chromosome_from_bw
+
+from .utils import partial_output
 
 
 def ana_region(reg, start_s, starts, ends, track_val):
@@ -58,6 +60,8 @@ def save_regions(inter_pos, chrom, bedname, track):
     """
     ind = np.argwhere(inter_pos != 0)
     ind = ind.flatten()
+    if len(ind) == 0:
+        return
     start_s = ind[0]
     to_file = []
     line = chrom + "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n"
@@ -110,19 +114,16 @@ def save_regions(inter_pos, chrom, bedname, track):
 def get_uni(file, chrom, bedname):
     """Build cut-off coverage flexible universes from coverage track.
 
+    A chromosome without coverage writes nothing.
+
     Args:
         file (str): Coverage file.
         chrom (str): Chromosome to analyse.
         bedname (str): Output file.
     """
-    file = pyBigWig.open(file)
-    if pyBigWig.numpy:
-        track = file.values(chrom, 0, file.chroms(chrom), numpy=True)
-    else:
-        track = file.values(chrom, 0, file.chroms(chrom))
-        track = np.array(track)
-    track[np.isnan(track)] = 0
-    track = track.astype(np.uint16)
+    track = read_chromosome_from_bw(file, chrom)
+    if not track.any():
+        return
     cutoff = np.sum(track) / len(track)
     track_non_zero_sort = np.sort(track[track != 0])
 
@@ -160,6 +161,7 @@ def ccf_universe(cove, file_out, cove_prefix="all"):
     chroms_key = list(chroms.keys())
     chroms_key = sorted(chroms_key, key=cmp_to_key(natural_chr_sort))
     chroms = {i: chroms[i] for i in chroms_key}
-    for chrom in chroms:
-        if chroms[chrom] > 0:
-            get_uni(file, chrom, file_out)
+    with partial_output(file_out) as tmp_out:
+        for chrom in chroms:
+            if chroms[chrom] > 0:
+                get_uni(file, chrom, tmp_out)

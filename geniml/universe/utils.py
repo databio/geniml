@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+import os
+from contextlib import contextmanager
+
 import numpy as np
 import pyBigWig
 
@@ -34,6 +37,8 @@ def predictions_to_bed(states, chrom, bedname, save_max_cove=False, cove_file=No
     """
     ind = np.argwhere(states != 3)
     ind = ind.flatten()
+    if len(ind) == 0:
+        return
     start_s = ind[0]
     to_file = []
     line = chrom + "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n"
@@ -90,7 +95,7 @@ def find_full_full_pos(seq, gap_size=1000, area_size=500):
     """Look for nonzero positions in coverage matrix when most positions are zero.
 
     Args:
-        seq (ndarray): Vector with information about non-zero positions.
+        seq (ndarray): Vector whose non-zero entries mark positions with signal.
         gap_size (int): Size of minimum gap between non-zero positions that are
             separated.
         area_size (int): Size of the area around non-zero positions to be included in
@@ -100,8 +105,10 @@ def find_full_full_pos(seq, gap_size=1000, area_size=500):
         tuple: List of starts of non-zero regions and list of ends of non-zero regions.
     """
     size = len(seq)
-    seq = np.argwhere(seq >= 1).flatten()
+    seq = np.flatnonzero(seq)
     starts, ends = [], []
+    if len(seq) == 0:
+        return starts, ends
     if seq[0] > gap_size:
         starts.append(int(seq[0] - area_size))
     else:
@@ -118,7 +125,7 @@ def find_full_empty_pos(seq, gap_size=10000, area_size=1000):
     """Look for nonzero positions in coverage matrix when most positions are nonzero.
 
     Args:
-        seq (ndarray): Vector with information about non-zero positions.
+        seq (ndarray): Vector whose non-zero entries mark positions with signal.
         gap_size (int): Size of minimum gap between non-zero positions that are
             separated.
         area_size (int): Size of the area around non-zero positions to be included in
@@ -128,7 +135,7 @@ def find_full_empty_pos(seq, gap_size=10000, area_size=1000):
         tuple: List of starts of non-zero regions and list of ends of non-zero regions.
     """
     size = len(seq)
-    seq = np.argwhere(seq == 0).flatten()
+    seq = np.flatnonzero(seq == 0)
     starts, ends = [], []
     gap_len = 0
     gap_start = 0
@@ -158,14 +165,43 @@ def find_full(seq):
     """Look for nonzero positions in coverage matrix.
 
     Args:
-        seq (ndarray): Coverage matrix.
+        seq (ndarray): Coverage matrix, one row per position.
 
     Returns:
-        tuple: List of starts and ends of regions with non-zero positions.
+        tuple: List of starts and ends of regions with non-zero positions; both lists
+            are empty if no position has signal.
     """
-    seq = np.sum(seq, axis=1, dtype=np.uint8)
-    full_pos_no = np.sum(seq >= 1)
-    if full_pos_no < len(seq) - full_pos_no:
-        return find_full_full_pos(seq)
+    # Test each row for any non-zero value instead of summing the row, so the
+    # result cannot overflow whatever the coverage values are.
+    has_signal = seq.any(axis=1)
+    full_pos_no = np.count_nonzero(has_signal)
+    if full_pos_no == 0:
+        return [], []
+    if full_pos_no < len(has_signal) - full_pos_no:
+        return find_full_full_pos(has_signal)
     else:
-        return find_full_empty_pos(seq)
+        return find_full_empty_pos(has_signal)
+
+
+@contextmanager
+def partial_output(file_out):
+    """Write a whole-genome output through a temporary file.
+
+    Yields a temporary path next to ``file_out``. The temporary file is moved to
+    ``file_out`` only if the block finishes; if it raises, the temporary file is
+    removed, so a failed run leaves no half-written output behind.
+
+    Args:
+        file_out (str): Final output path.
+
+    Yields:
+        str: Path that the block should write to.
+    """
+    tmp = f"{file_out}.partial"
+    open(tmp, "w").close()
+    try:
+        yield tmp
+    except BaseException:
+        os.remove(tmp)
+        raise
+    os.replace(tmp, file_out)
