@@ -10,7 +10,7 @@ import numpy as np
 from geniml.likelihood.build_model import ModelLH
 
 from ..utils import natural_chr_sort, read_chromosome_from_bw
-from .utils import find_full, predictions_to_bed
+from .utils import find_full, partial_output, predictions_to_bed
 
 package_name = "numba"
 
@@ -153,5 +153,6 @@ def ml_universe(model_file, cove_folder, cove_prefix, file_out):
         raise Exception(f"File : {file_out} exists")
     lh_model = ModelLH(model_file)
     chroms = sorted(lh_model.chromosomes_list, key=cmp_to_key(natural_chr_sort))
-    for C in chroms:
-        make_ml_flexible_universe(lh_model, cove_folder, cove_prefix, C, file_out)
+    with partial_output(file_out) as tmp_out:
+        for C in chroms:
+            make_ml_flexible_universe(lh_model, cove_folder, cove_prefix, C, tmp_out)

@@ -3,6 +3,13 @@
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format. 
 
 
+## [Unreleased]
+
+- Fixed `build-universe` crashing or wrapping around where coverage reaches 256 or more files (the `hmm` emission lookup used an 8-bit sum of the three tracks)
+- Fixed `build-universe` crashing on a chromosome with no signal in the `cc`, `ccf`, `hmm` and `ml` methods; `cc` no longer writes such a chromosome as one region
+- Changed the coverage track reader to raise on fractional, negative or over-65,535 values and on a missing chromosome, where it used to cast them without an error
+- Changed universe output files to be written to a `.partial` file and renamed on success, so a failed build leaves no half-written universe
+
 ## [0.9.0] - 2026-11-20
 
 - Added `geniml.dataset`, a tokenized training dataset that reads region sets from bedbase or local BED files, for training with the Hugging Face `Trainer`

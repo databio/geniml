@@ -1,17 +1,17 @@
 import os
 from functools import cmp_to_key
 from logging import getLogger
-from typing import List, Optional, Tuple
+from typing import List, Tuple
 
 import numpy as np
 import pyBigWig
 from scipy.stats import nbinom
 
 from ..const import PKG_NAME
-from ..utils import natural_chr_sort
+from ..utils import natural_chr_sort, read_chromosome_from_bw
 from .const import LAMBDAS, TRANSMAT
 from .models import PoissonModel
-from .utils import find_full, predictions_to_bed
+from .utils import find_full, partial_output, predictions_to_bed
 
 _LOGGER = getLogger(PKG_NAME)
 
@@ -54,41 +54,6 @@ def norm(track: np.ndarray, mode: str) -> None:
     track[track != 0] = [val[i] for i in important_val]
 
 
-def process_bigwig(
-    file: pyBigWig.pyBigWig,
-    seq: np.ndarray,
-    p: int,
-    chrom: str,
-    chrom_size: int,
-    normalize: bool = True,
-    mode: Optional[str] = None,
-) -> None:
-    """Preprocess bigWig file.
-
-    Args:
-        file: BigWig file object.
-        seq (ndarray): Sequence array to store results, modified in-place.
-        p (int): Position in sequence array.
-        chrom (str): Chromosome name.
-        chrom_size (int): Chromosome size.
-        normalize (bool): Whether to normalize the track.
-        mode (str): Normalization mode ('ends' or 'core').
-
-    Returns:
-        None: The function modifies the seq array in-place.
-    """
-    if pyBigWig.numpy:
-        track = file.values(chrom, 0, chrom_size, numpy=True)
-    else:
-        track = file.values(chrom, 0, chrom_size)
-        track = np.array(track)
-    track[np.isnan(track)] = 0
-    track = track.astype(np.uint16)
-    if normalize:
-        norm(track, mode)
-    seq[:, p] = track
-
-
 def read_data(
     start: str, core: str, end: str, chrom: str, normalize: bool = True
 ) -> Tuple[int, np.ndarray]:
@@ -104,19 +69,19 @@ def read_data(
     Returns:
         tuple: Chromosome size and coverage matrix.
     """
-    start = pyBigWig.open(start + ".bw")
-    chroms = start.chroms()
-    chrom_size = chroms[chrom]
-    seq = np.zeros((chrom_size, 3), dtype=np.uint16)
-    process_bigwig(start, seq, 0, chrom, chrom_size, normalize, mode="ends")
-    start.close()
-    core = pyBigWig.open(core + ".bw")
-    process_bigwig(core, seq, 1, chrom, chrom_size, normalize, mode="core")
-    core.close()
-    end = pyBigWig.open(end + ".bw")
-    process_bigwig(end, seq, 2, chrom, chrom_size, normalize, mode="ends")
-    end.close()
-    return chrom_size, seq
+    seq = None
+    for p, (path, mode) in enumerate(((start, "ends"), (core, "core"), (end, "ends"))):
+        track = read_chromosome_from_bw(path + ".bw", chrom)
+        if seq is None:
+            seq = np.zeros((len(track), 3), dtype=np.uint16)
+        elif len(track) != len(seq):
+            raise ValueError(
+                f"{chrom} has length {len(track)} in {path}.bw but {len(seq)} in {start}.bw"
+            )
+        if normalize:
+            norm(track, mode)
+        seq[:, p] = track
+    return len(seq), seq
 
 
 def split_predict(
@@ -192,16 +157,17 @@ def hmm_universe(
     chroms_key = list(chroms.keys())
     chroms_key = sorted(chroms_key, key=cmp_to_key(natural_chr_sort))
     chroms = {i: chroms[i] for i in chroms_key}
-    for C in chroms:
-        if chroms[C] > 0:
-            pred, m = run_hmm(start, core, end, C, normalize=normalize)
-            predictions_to_bed(
-                pred,
-                C,
-                out_file,
-                save_max_cove=save_max_cove,
-                cove_file=core + ".bw",
-            )
+    with partial_output(out_file) as tmp_out:
+        for C in chroms:
+            if chroms[C] > 0:
+                pred, m = run_hmm(start, core, end, C, normalize=normalize)
+                predictions_to_bed(
+                    pred,
+                    C,
+                    tmp_out,
+                    save_max_cove=save_max_cove,
+                    cove_file=core + ".bw",
+                )
 
 
 def test_hmm(message: str) -> None:

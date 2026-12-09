@@ -7,13 +7,16 @@ from functools import cmp_to_key
 import numpy as np
 import pyBigWig
 
-from geniml.utils import natural_chr_sort
+from geniml.utils import natural_chr_sort, read_chromosome_from_bw
+
+from .utils import partial_output
 
 
 def get_uni(file, chrom, cutoff=None):
     """For each position check if coverage is bigger than cut-off.
 
     If cut-off not provided, calculate value that gives maximum likelihood universe.
+    Positions without coverage are never included.
 
     Args:
         file (str): Coverage file.
@@ -24,18 +27,13 @@ def get_uni(file, chrom, cutoff=None):
     Returns:
         ndarray: Vector with universes states; 0 - background, 1 - universe.
     """
-    file = pyBigWig.open(file)
-    if pyBigWig.numpy:
-        track = file.values(chrom, 0, file.chroms(chrom), numpy=True)
-    else:
-        track = file.values(chrom, 0, file.chroms(chrom))
-        track = np.array(track)
-    track[np.isnan(track)] = 0
-    track = track.astype(np.uint16)
+    track = read_chromosome_from_bw(file, chrom)
     if cutoff is None:
         cutoff = np.sum(track) / len(track)
-    inter_pos = track >= cutoff
-    file.close()
+    # Without the second test, a chromosome with no coverage has a mean of 0, so
+    # every base would pass the default cut-off and the whole chromosome would be
+    # reported as one region.
+    inter_pos = (track >= cutoff) & (track > 0)
     return inter_pos
 
 
@@ -49,6 +47,8 @@ def save_simple(file_out, inter_pos, chrom):
         chrom (str): Chromosome to analyse.
     """
     inter_pos_uni = np.argwhere(inter_pos)
+    if len(inter_pos_uni) == 0:
+        return
     start = inter_pos_uni[0][0]
     with open(file_out, "a") as f:
         for i in range(1, len(inter_pos_uni)):
@@ -72,6 +72,8 @@ def marge_filter(file_out, inter_pos, chrom, merge_dist=100, size_flt=1000):
         size_flt (int): Regions smaller than size_flt will not be reported.
     """
     inter_pos_uni = np.argwhere(inter_pos)
+    if len(inter_pos_uni) == 0:
+        return
     start = inter_pos_uni[0][0]
     with open(file_out, "a") as f:
         for i in range(1, len(inter_pos_uni)):
@@ -106,10 +108,11 @@ def cc_universe(cove, file_out, cove_prefix="all", merge=0, filter_size=0, cutof
     chroms_key = list(chroms.keys())
     chroms_key = sorted(chroms_key, key=cmp_to_key(natural_chr_sort))
     chroms = {i: chroms[i] for i in chroms_key}
-    for chrom in chroms:
-        if chroms[chrom] > 0:
-            inter_pos = get_uni(file, chrom, cutoff)
-            if merge == 0 and filter_size == 0:
-                save_simple(file_out, inter_pos, chrom)
-            else:
-                marge_filter(file_out, inter_pos, chrom, merge, filter_size)
+    with partial_output(file_out) as tmp_out:
+        for chrom in chroms:
+            if chroms[chrom] > 0:
+                inter_pos = get_uni(file, chrom, cutoff)
+                if merge == 0 and filter_size == 0:
+                    save_simple(tmp_out, inter_pos, chrom)
+                else:
+                    marge_filter(tmp_out, inter_pos, chrom, merge, filter_size)

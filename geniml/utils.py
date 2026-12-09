@@ -38,15 +38,46 @@ def timer_func(func):
 
 
 def read_chromosome_from_bw(file, chrom):
+    """Read one chromosome of a coverage track as whole-number counts.
+
+    Positions without a value are read as 0. Coverage tracks must hold whole
+    numbers from 0 to 65,535; anything else is an error rather than being
+    silently truncated, so weighted tracks must be scaled to whole numbers first.
+
+    Args:
+        file (str): Path to the bigWig file.
+        chrom (str): Chromosome to read.
+
+    Returns:
+        ndarray: uint16 vector with one value per base of the chromosome.
+
+    Raises:
+        ValueError: If the chromosome is not in the file's header, or if any value
+            is negative, not a whole number, or above 65,535.
+    """
     bw = pyBigWig.open(file)
-    chrom_size = bw.chroms(chrom)
-    if pyBigWig.numpy:
-        cove = bw.values(chrom, 0, chrom_size, numpy=True)
-    else:
-        cove = bw.values(chrom, 0, chrom_size)
-        cove = np.array(cove)
+    try:
+        chrom_size = bw.chroms(chrom)
+        if chrom_size is None:
+            raise ValueError(f"Chromosome {chrom} is not in the header of {file}")
+        if pyBigWig.numpy:
+            cove = bw.values(chrom, 0, chrom_size, numpy=True)
+        else:
+            cove = np.array(bw.values(chrom, 0, chrom_size))
+    finally:
+        bw.close()
     cove[np.isnan(cove)] = 0
-    return cove.astype(np.uint16)
+    # Any value that changes when cast is negative, fractional or too large.
+    with np.errstate(invalid="ignore", over="ignore"):
+        counts = cove.astype(np.uint16)
+    bad = np.flatnonzero(counts != cove)
+    if len(bad):
+        raise ValueError(
+            f"{file}: {chrom}:{bad[0]} has value {cove[bad[0]]} ({len(bad)} bad positions "
+            "on this chromosome). Coverage tracks must hold whole numbers from 0 to 65,535; "
+            "scale weighted tracks to whole numbers first."
+        )
+    return counts
 
 
 def find_path(hierarchy: Dict[str, Dict], path: List[str], cell_type: str) -> Optional[List[str]]:
