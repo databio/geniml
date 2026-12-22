@@ -49,6 +49,4 @@ class BED2Vec(Query2Vec):
         if isinstance(query, str):
             query = RegionSet(query)
 
-        region_embeddings = self.model.encode(query)
-        # BED embedding: averaging region embeddings
-        return np.mean(region_embeddings, axis=0)
+        return self.model.embed_region_set(query)
