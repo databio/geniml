@@ -384,13 +384,20 @@ def export_region2vec_model(
 
 
 def load_local_region2vec_model(
-    model_path: str, config_path: str, **kwargs
+    model_path: str, config_path: str, mmap: bool = False, **kwargs
 ) -> Tuple[Region2Vec, dict]:
     """Load a region2vec model from a local directory.
+
+    The checkpoint's tensors become the model's weights directly, with no
+    randomly initialized copy made first, so loading holds one copy of the
+    weights in memory instead of two.
 
     Args:
         model_path (str): The path to the model checkpoint file.
         config_path (str): The path to the model config file.
+        mmap (bool): Memory-map the checkpoint instead of reading it into memory.
+            The weights then live in the page cache: rows are read from disk when
+            first used, and processes that load the same file share one copy.
         **kwargs: Include id of padding token.
 
     Returns:
@@ -398,7 +405,7 @@ def load_local_region2vec_model(
     """
 
     # load the model state dict (weights)
-    params = torch.load(model_path, weights_only=True)
+    params = torch.load(model_path, map_location="cpu", weights_only=True, mmap=mmap)
 
     # get the model config (vocab size, embedding size)
     with open(config_path, "r") as f:
@@ -416,13 +423,16 @@ def load_local_region2vec_model(
                 f"Found old key {EMBEDDING_DIM_KEY_OLD} in config file. This key will be deprecated in future versions. Please notify this models maintainer."
             )
 
-    model = Region2Vec(
-        config[VOCAB_SIZE_KEY],
-        embedding_dim=embedding_dim,
-        padding_idx=kwargs.get("padding_idx", None),
-    )
+    # build on the meta device (no weight memory), then take the loaded tensors as
+    # the weights (assign=True) instead of copying them into a random matrix
+    with torch.device("meta"):
+        model = Region2Vec(
+            config[VOCAB_SIZE_KEY],
+            embedding_dim=embedding_dim,
+            padding_idx=kwargs.get("padding_idx", None),
+        )
 
-    model.load_state_dict(params)
+    model.load_state_dict(params, assign=True)
 
     return model, config
 

@@ -1,4 +1,5 @@
 import os
+import shutil
 
 import numpy as np
 import pytest
@@ -133,3 +134,63 @@ def test_r2v_pytorch_encode(universe_file: str):
 #             # else wrong occurred up the stack
 #             print(e)
 #             pass
+
+
+@pytest.fixture
+def tiny_model_dir(tmp_path):
+    """A small random model exported to disk, with the universe it was built from."""
+    torch.manual_seed(0)
+    universe = os.path.join(DATA_FOLDER_PATH, "universe.bed")
+    model = Region2VecExModel(tokenizer=Tokenizer(universe), embedding_dim=8)
+    model.export(str(tmp_path))
+    shutil.copy(universe, tmp_path / "universe.bed")
+    return model, str(tmp_path)
+
+
+TINY_REGIONS = [
+    Region("chr1", 6160861, 6160900, ""),
+    Region("chr1", 7403286, 7508170, ""),  # two universe regions
+    Region("chrZZ", 100, 200, ""),  # no universe region
+    Region("chr1", 10, 30, ""),
+]
+
+
+@pytest.mark.parametrize("mmap", [False, True])
+def test_from_pretrained_gives_same_weights_and_vectors(tiny_model_dir, mmap):
+    model, path = tiny_model_dir
+    loaded = Region2VecExModel.from_pretrained(path, mmap=mmap)
+    assert torch.equal(loaded.model.projection.weight, model.model.projection.weight)
+    assert loaded.encode(TINY_REGIONS).tobytes() == model.encode(TINY_REGIONS).tobytes()
+
+
+def test_huggingface_load_passes_revision(tiny_model_dir, monkeypatch):
+    model, path = tiny_model_dir
+    calls = []
+
+    def fake_download(repo, filename, **kwargs):
+        calls.append(kwargs)
+        return os.path.join(path, filename)
+
+    monkeypatch.setattr("geniml.region2vec.main.hf_hub_download", fake_download)
+    loaded = Region2VecExModel("databio/tiny", revision="abc123", mmap=True)
+    assert calls and all(c == {"revision": "abc123"} for c in calls)
+    assert torch.equal(loaded.model.projection.weight, model.model.projection.weight)
+
+
+def test_encode_accepts_tuples(tiny_model_dir):
+    model, _ = tiny_model_dir
+    triples = [(r.chr, r.start, r.end) for r in TINY_REGIONS]
+    assert model.encode(triples).tobytes() == model.encode(TINY_REGIONS).tobytes()
+    assert model.encode(triples[0]).tobytes() == model.encode(TINY_REGIONS[:1]).tobytes()
+    with pytest.raises(TypeError):
+        model.encode([1, 2, 3])
+
+
+def test_embed_region_set_reads_bed_as_bedbase_does(tiny_model_dir):
+    model, _ = tiny_model_dir
+    # unsorted, so file order and gtars order give means that differ in the last bits
+    bed = os.path.join(DATA_FOLDER_PATH, "to_tokenize2.bed")
+    expected = np.mean(model.encode(RegionSet(bed)), axis=0)
+    got = model.embed_region_set(bed)
+    assert got.shape == (8,) and got.dtype == np.float32
+    assert got.tobytes() == expected.tobytes()
