@@ -52,6 +52,8 @@ class Region2VecExModel(ExModel):
         tokenizer: Tokenizer = None,
         device: str = None,
         pooling_method: POOLING_TYPES = "mean",
+        revision: Optional[str] = None,
+        mmap: bool = False,
         **kwargs,
     ):
         """Initialize Region2VecExModel.
@@ -61,6 +63,11 @@ class Region2VecExModel(ExModel):
             tokenizer (Tokenizer): Optional tokenizer to use.
             device (str): Device to use for the model.
             pooling_method (POOLING_TYPES): Pooling method to use.
+            revision (Optional[str]): Hugging Face revision (branch, tag or commit hash) of
+                ``model_path`` to load. Pin a commit hash to get the same weights every time.
+            mmap (bool): Memory-map the checkpoint instead of reading it into memory. This
+                lowers peak memory at load, and processes that load the same model share one
+                copy of the weights. Weights and vectors are the same either way.
             **kwargs: Additional keyword arguments to pass to the model.
         """
         super().__init__()
@@ -71,7 +78,7 @@ class Region2VecExModel(ExModel):
         self.pooling_method = pooling_method
 
         if model_path is not None:
-            self._init_from_huggingface(model_path)
+            self._init_from_huggingface(model_path, mmap=mmap, revision=revision)
             self.trained = True
 
         elif tokenizer is not None:
@@ -147,13 +154,16 @@ class Region2VecExModel(ExModel):
         if not self.trained:
             self._init_model(**kwargs)
 
-    def _load_local_model(self, model_path: str, vocab_path: str, config_path: str):
+    def _load_local_model(
+        self, model_path: str, vocab_path: str, config_path: str, mmap: bool = False
+    ):
         """Load the model from a checkpoint.
 
         Args:
             model_path (str): Path to the model checkpoint.
             vocab_path (str): Path to the vocabulary file.
             config_path (str): Path to the config file.
+            mmap (bool): Memory-map the checkpoint instead of reading it into memory.
         """
         tokenizer = Tokenizer(vocab_path)
 
@@ -161,7 +171,7 @@ class Region2VecExModel(ExModel):
         padding_idx = tokenizer.pad_token_id
 
         _model, config = load_local_region2vec_model(
-            model_path, config_path, padding_idx=padding_idx
+            model_path, config_path, mmap=mmap, padding_idx=padding_idx
         )
 
         self._model = _model
@@ -177,6 +187,7 @@ class Region2VecExModel(ExModel):
         model_file_name: str = MODEL_FILE_NAME,
         universe_file_name: str = UNIVERSE_FILE_NAME,
         config_file_name: str = CONFIG_FILE_NAME,
+        mmap: bool = False,
         **kwargs,
     ):
         """Initialize the model from a huggingface model.
@@ -189,13 +200,15 @@ class Region2VecExModel(ExModel):
             model_file_name (str): Name of the model file.
             universe_file_name (str): Name of the universe file.
             config_file_name (str): Name of the config file.
-            **kwargs: Additional keyword arguments to pass to the hf download function.
+            mmap (bool): Memory-map the checkpoint instead of reading it into memory.
+            **kwargs: Additional keyword arguments to pass to the hf download function,
+                such as ``revision``.
         """
         model_file_path = hf_hub_download(model_path, model_file_name, **kwargs)
         universe_path = hf_hub_download(model_path, universe_file_name, **kwargs)
         config_path = hf_hub_download(model_path, config_file_name, **kwargs)
 
-        self._load_local_model(model_file_path, universe_path, config_path)
+        self._load_local_model(model_file_path, universe_path, config_path, mmap=mmap)
 
     @classmethod
     def from_pretrained(
@@ -204,6 +217,7 @@ class Region2VecExModel(ExModel):
         model_file_name: str = MODEL_FILE_NAME,
         universe_file_name: str = UNIVERSE_FILE_NAME,
         config_file_name: str = CONFIG_FILE_NAME,
+        mmap: bool = False,
     ) -> "Region2VecExModel":
         """Load the model from a set of files that were exported using the export function.
 
@@ -212,6 +226,7 @@ class Region2VecExModel(ExModel):
             model_file_name (str): Name of the model file.
             universe_file_name (str): Name of the universe file.
             config_file_name (str): Name of the config file.
+            mmap (bool): Memory-map the checkpoint instead of reading it into memory.
 
         Returns:
             Region2VecExModel: The loaded model instance.
@@ -221,7 +236,9 @@ class Region2VecExModel(ExModel):
         config_file_path = os.path.join(path_to_files, config_file_name)
 
         instance = cls()
-        instance._load_local_model(model_file_path, universe_file_path, config_file_path)
+        instance._load_local_model(
+            model_file_path, universe_file_path, config_file_path, mmap=mmap
+        )
         instance.trained = True
 
         return instance
@@ -352,18 +369,20 @@ class Region2VecExModel(ExModel):
         self,
         regions: Union[str, Region, Sequence[Region], RegionSet, GRegionSet],
         pooling: POOLING_TYPES = None,
-        batch_size: Optional[int] = 64,  # <-- new arg
+        batch_size: Optional[int] = 64,
     ) -> np.ndarray:
         """Vectorise one or many regions.
 
         Args:
-            regions (Union[str, Region, Sequence[Region], RegionSet, GRegionSet]): Region(s) to encode.
+            regions (Union[str, Region, Sequence[Region], RegionSet, GRegionSet]): Region(s) to
+                encode: a BED file path, a region, a sequence of regions, or a region set.
+                A region can also be a plain ``(chrom, start, end)`` tuple.
             pooling (POOLING_TYPES): "mean" or "max" token-pooling.
             batch_size (Optional[int]): How many regions to pad/encode at once.
                 None or 0 processes all in one go.
 
         Returns:
-            np.ndarray: The encoded region vectors.
+            np.ndarray: The encoded region vectors, one row per input region.
 
         Raises:
             TypeError: If regions are not valid types.
@@ -372,13 +391,19 @@ class Region2VecExModel(ExModel):
         # ---------- input normalisation ----------
         pooling = pooling or self.pooling_method
 
-        if isinstance(regions, Region):
+        if isinstance(regions, (Region, GRegion)):
             regions = [regions]
         elif isinstance(regions, str):
             regions = RegionSet(regions)
+        elif isinstance(regions, tuple) and isinstance(regions[0], str):
+            regions = [regions]  # one (chrom, start, end) tuple
 
+        if isinstance(regions[0], tuple):
+            regions = [GRegion(chrom, start, end, "") for chrom, start, end in regions]
         if not isinstance(regions[0], (Region, GRegion)):
-            raise TypeError("regions must be a list of Region or GRegion objects.")
+            raise TypeError(
+                "regions must be a list of Region or GRegion objects, or (chrom, start, end) tuples."
+            )
         if pooling not in {"mean", "max"}:
             raise ValueError(f"pooling must be one of {POOLING_TYPES}")
 
@@ -416,3 +441,30 @@ class Region2VecExModel(ExModel):
             outputs.append(chunk_out.detach())
 
         return torch.cat(outputs, dim=0).cpu().numpy()
+
+    def embed_region_set(
+        self,
+        regions: Union[str, Region, Sequence[Region], RegionSet, GRegionSet],
+        batch_size: Optional[int] = 64,
+    ) -> np.ndarray:
+        """Embed a whole region set (such as a BED file) as one vector.
+
+        This is how bedbase embeds a BED file: the float32 mean, over regions, of the
+        vectors from ``encode``, with no normalization. A region that overlaps no
+        universe region adds the ``<unk>`` vector to the mean.
+
+        Args:
+            regions (Union[str, Region, Sequence[Region], RegionSet, GRegionSet]): Region(s)
+                to embed, in any form ``encode`` accepts. A BED file path is read as a gtars
+                ``RegionSet``, as bedbase reads it, so the result matches bedbase bit for bit.
+            batch_size (Optional[int]): How many regions to pad/encode at once. Keep the
+                default to match bedbase bit for bit: another size can change the last bit
+                of some region vectors.
+
+        Returns:
+            np.ndarray: float32 vector of shape ``(embedding_dim,)``.
+        """
+        if isinstance(regions, str):
+            # gtars sorts the regions; the order changes the last bits of the mean
+            regions = GRegionSet(regions)
+        return np.mean(self.encode(regions, batch_size=batch_size), axis=0)

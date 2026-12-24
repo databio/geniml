@@ -5,7 +5,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+- Added `mmap` to `Region2VecExModel` and `Region2VecExModel.from_pretrained`, which memory-maps the checkpoint: peak memory while loading `databio/r2v-encode-hg38` drops from 1.47 GB to 0.69 GB, and processes that load the same model share one copy of the weights
+- Added `revision` to `Region2VecExModel`, to load a Hugging Face branch, tag or commit of the model
+- Added `Region2VecExModel.embed_region_set()`, which embeds a region set as one vector the way bedbase does (the float32 mean of `encode`); `BED2Vec` now uses it
+- Changed `Region2VecExModel.encode()` to accept `(chrom, start, end)` tuples
+- Changed region2vec and scEmbed loading to use the checkpoint's tensors as the weights instead of copying them into a new random matrix, which lowers peak load memory (1.47 GB to 1.10 GB for `databio/r2v-encode-hg38`) and gives the same weights
+- Fixed `Region2VecExModel.encode()` with a single gtars `Region`
 - Fixed region2vec training on region sets with more than 10,000 regions. gensim ignores every token past the 10,000th in a sentence, so most of a large BED file was never trained on. Each file is now split into pieces of at most 10,000 tokens after shuffling
+
 
 ## [0.9.0] - 2026-11-20
 
