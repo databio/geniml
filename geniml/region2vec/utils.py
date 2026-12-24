@@ -546,6 +546,13 @@ def train_region2vec_model(
         _LOGGER.info("Building vocabulary.")
         gensim_model.build_vocab(dataset)
 
+    if gensim_model.batch_words > MAX_SENTENCE_LEN:
+        _LOGGER.warning(
+            f"batch_words is {gensim_model.batch_words}, above gensim's hard limit of "
+            f"{MAX_SENTENCE_LEN} tokens per training job. gensim stops reading a job at that "
+            "limit, so tokens past it are dropped. Leave batch_words unset."
+        )
+
     _LOGGER.info("Training model.")
     gensim_model.train(
         dataset,
