@@ -54,6 +54,25 @@ def test_region2vec_dataset_splits_long_documents(tmp_path):
     assert sorted(t for c in chunks[:3] for t in c) == list(range(25_000))
 
 
+def test_gensim_trains_on_every_token_of_a_long_document(tmp_path):
+    """gensim stops reading a training job after MAX_SENTENCE_LEN tokens, so a long document
+    has to arrive in pieces or most of it is never trained on."""
+    from gensim.models import Word2Vec
+
+    n_tokens = 2 * MAX_SENTENCE_LEN + 5_000
+    path = tmp_path / "tokens.parquet"
+    pq.write_table(pa.table({"tokens": [[i % 500 for i in range(n_tokens)]]}), path)
+
+    dataset = Region2VecDataset(str(path), convert_to_str=True)
+    # sample=0 turns off subsampling, which would otherwise drop tokens for its own reasons
+    model = Word2Vec(vector_size=8, window=5, min_count=1, workers=1, seed=42, sample=0)
+    model.build_vocab(dataset)
+    trained, raw = model.train(dataset, epochs=1, total_words=model.corpus_total_words)
+
+    assert raw == n_tokens
+    assert trained == n_tokens  # only MAX_SENTENCE_LEN of them before the fix
+
+
 @pytest.mark.skip(reason="Model is too big to download in the runner, takes too long.")
 def test_pretrained_model():
     model = Region2VecExModel("databio/r2v-ChIP-atlas-hg38-v2")
