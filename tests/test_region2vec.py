@@ -2,6 +2,8 @@ import os
 import shutil
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import torch
 
@@ -9,6 +11,7 @@ import torch
 from gtars.models import Region, RegionSet
 from gtars.tokenizers import Tokenizer
 
+from geniml.region2vec.const import MAX_SENTENCE_LEN
 from geniml.region2vec.main import Region2Vec, Region2VecExModel
 from geniml.region2vec.utils import Region2VecDataset
 
@@ -36,6 +39,39 @@ def test_make_region2vec_dataset():
 
     first = next(iter(dataset))
     assert all([isinstance(x, int) for x in first])
+
+
+def test_region2vec_dataset_splits_long_documents(tmp_path):
+    from gensim.models.word2vec import MAX_WORDS_IN_BATCH
+
+    assert MAX_SENTENCE_LEN == MAX_WORDS_IN_BATCH
+
+    docs = [list(range(25_000)), list(range(10)), list(range(MAX_SENTENCE_LEN))]
+    path = tmp_path / "tokens.parquet"
+    pq.write_table(pa.table({"tokens": docs}), path)
+
+    chunks = list(Region2VecDataset(str(path)))
+    assert [len(c) for c in chunks] == [10_000, 10_000, 5_000, 10, 10_000]
+    assert sorted(t for c in chunks[:3] for t in c) == list(range(25_000))
+
+
+def test_gensim_trains_on_every_token_of_a_long_document(tmp_path):
+    """gensim stops reading a training job after MAX_SENTENCE_LEN tokens, so a long document
+    has to arrive in pieces or most of it is never trained on."""
+    from gensim.models import Word2Vec
+
+    n_tokens = 2 * MAX_SENTENCE_LEN + 5_000
+    path = tmp_path / "tokens.parquet"
+    pq.write_table(pa.table({"tokens": [[i % 500 for i in range(n_tokens)]]}), path)
+
+    dataset = Region2VecDataset(str(path), convert_to_str=True)
+    # sample=0 turns off subsampling, which would otherwise drop tokens for its own reasons
+    model = Word2Vec(vector_size=8, window=5, min_count=1, workers=1, seed=42, sample=0)
+    model.build_vocab(dataset)
+    trained, raw = model.train(dataset, epochs=1, total_words=model.corpus_total_words)
+
+    assert raw == n_tokens
+    assert trained == n_tokens  # only MAX_SENTENCE_LEN of them before the fix
 
 
 @pytest.mark.skip(reason="Model is too big to download in the runner, takes too long.")
